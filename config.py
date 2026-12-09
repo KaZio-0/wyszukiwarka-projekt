@@ -11,7 +11,7 @@ ARCHIVE_URL = "https://archive.org/advancedsearch.php"
 
 # Na start testujemy na 200 rekordach (lacznie z 3 zrodel);
 # docelowo mozna zwiekszyc np. na 25000+ lub 50000+
-LIMIT_REKORDOW = 200
+LIMIT_REKORDOW = 300
 PER_PAGE = 50
 TOP_K = 10
 
