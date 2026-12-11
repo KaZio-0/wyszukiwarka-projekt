@@ -1,10 +1,196 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="pl">
 <head>
     <meta charset="UTF-8">
-    <title>Title</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Wyszukiwarka książek</title>
+    <style>
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            max-width: 960px;
+            margin: 2rem auto;
+            padding: 0 1rem;
+            line-height: 1.5;
+            color: #1f2937;
+            background: #f9fafb;
+        }
+        h1 { margin-bottom: 0.25rem; }
+        .meta-bar { color: #6b7280; font-size: 0.9rem; margin-bottom: 1.5rem; }
+        form.search-box {
+            background: #ffffff;
+            padding: 1.25rem;
+            border: 1px solid #e5e7eb;
+            border-radius: 8px;
+            margin-bottom: 1.5rem;
+        }
+        .row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75rem;
+            margin-bottom: 0.75rem;
+        }
+        .row:last-child { margin-bottom: 0; }
+        input[type="text"],
+        input[type="number"],
+        select {
+            padding: 0.5rem 0.65rem;
+            border: 1px solid #d1d5db;
+            border-radius: 6px;
+            font-size: 0.95rem;
+            background: #fff;
+        }
+        input[name="q"] { flex: 1 1 280px; }
+        button {
+            padding: 0.5rem 1.1rem;
+            border: none;
+            border-radius: 6px;
+            background: #2563eb;
+            color: #fff;
+            font-size: 0.95rem;
+            cursor: pointer;
+        }
+        button:hover { background: #1d4ed8; }
+        .reset-link {
+            align-self: center;
+            font-size: 0.9rem;
+            color: #4b5563;
+            text-decoration: none;
+        }
+        .error {
+            background: #fef2f2;
+            border: 1px solid #fecaca;
+            color: #991b1b;
+            padding: 0.75rem 1rem;
+            border-radius: 6px;
+            margin-bottom: 1rem;
+        }
+        .result-card {
+            background: #ffffff;
+            border: 1px solid #e5e7eb;
+            border-radius: 8px;
+            padding: 1rem 1.25rem;
+            margin-bottom: 0.9rem;
+        }
+        .result-title { margin: 0 0 0.35rem 0; font-size: 1.1rem; }
+        .result-meta { font-size: 0.85rem; color: #4b5563; margin-bottom: 0.5rem; }
+        .result-snippet { margin: 0; color: #374151; }
+    </style>
 </head>
 <body>
+    <h1>Wyszukiwarka książek</h1>
+    <div class="meta-bar">
+        Zaindeksowanych dokumentów: <strong>{{ liczba_dokumentow }}</strong>
+        {% if zapytanie %}
+            | Wyników dla „<strong>{{ zapytanie }}</strong>” ({{ model|upper }}): <strong>{{ liczba_wynikow }}</strong>
+        {% endif %}
+    </div>
 
+    <form class="search-box" method="get" action="/">
+        <div class="row">
+            <input
+                type="text"
+                name="q"
+                value="{{ zapytanie }}"
+                placeholder="Wpisz słowa kluczowe, temat lub autora..."
+                autofocus
+            >
+            <select name="model" aria-label="Model rankingowy">
+                <option value="bm25" {% if model == "bm25" %}selected{% endif %}>BM25</option>
+                <option value="tfidf" {% if model == "tfidf" %}selected{% endif %}>TF-IDF</option>
+            </select>
+            <input
+                type="number"
+                name="top_k"
+                value="{{ top_k }}"
+                min="1"
+                max="100"
+                title="Liczba wyników (top_k)"
+                style="width: 85px;"
+            >
+            <button type="submit">Szukaj</button>
+            <a class="reset-link" href="/">Wyczyść</a>
+        </div>
+
+        <div class="row">
+            <select name="jezyk" aria-label="Język">
+                <option value="all">Wszystkie języki</option>
+                {% for kod in dostepne_jezyki %}
+                    <option value="{{ kod }}" {% if filtry.get("jezyk") == kod %}selected{% endif %}>
+                        {{ kod }}
+                    </option>
+                {% endfor %}
+            </select>
+
+            <select name="zrodlo" aria-label="Źródło">
+                <option value="all">Wszystkie źródła</option>
+                {% for z in dostepne_zrodla %}
+                    <option value="{{ z }}" {% if filtry.get("zrodlo") == z %}selected{% endif %}>
+                        {{ z }}
+                    </option>
+                {% endfor %}
+            </select>
+
+            <input
+                type="text"
+                name="autor"
+                value="{{ filtry.get('autor', '') }}"
+                placeholder="Autor..."
+                style="width: 180px;"
+            >
+            <input
+                type="number"
+                name="rok_od"
+                value="{{ filtry.get('rok_od', '') }}"
+                placeholder="Rok od"
+                style="width: 105px;"
+            >
+            <input
+                type="number"
+                name="rok_do"
+                value="{{ filtry.get('rok_do', '') }}"
+                placeholder="Rok do"
+                style="width: 105px;"
+            >
+            <input
+                type="number"
+                name="min_popularnosc"
+                value="{{ filtry.get('min_popularnosc', '') }}"
+                placeholder="Min. pobrań"
+                min="0"
+                style="width: 125px;"
+            >
+        </div>
+    </form>
+
+    {% if blad %}
+        <div class="error">{{ blad }}</div>
+    {% endif %}
+
+    {% if zapytanie and not blad %}
+        {% if wyniki %}
+            {% for dok in wyniki %}
+                <article class="result-card">
+                    <h2 class="result-title">
+                        {{ loop.index }}. {{ dok.tytul }}
+                    </h2>
+                    <div class="result-meta">
+                        {% if dok.autorzy_str %}<strong>Autorzy:</strong> {{ dok.autorzy_str }} |{% endif %}
+                        {% if dok.rok %}<strong>Rok:</strong> {{ dok.rok }} |{% endif %}
+                        <strong>Język:</strong> {{ dok.jezyk }} |
+                        <strong>Źródło:</strong> {{ dok.zrodlo }} |
+                        <strong>Pobrania:</strong> {{ dok.popularnosc }} |
+                        <strong>Score ({{ dok.model }}):</strong> {{ dok.score }}
+                    </div>
+                    {% if dok.fragment %}
+                        <p class="result-snippet">{{ dok.fragment }}</p>
+                    {% endif %}
+                </article>
+            {% endfor %}
+        {% else %}
+            <p>Brak wyników spełniających podane kryteria.</p>
+        {% endif %}
+    {% elif not zapytanie %}
+        <p>Wpisz zapytanie powyżej, aby przeszukać bazę książek.</p>
+    {% endif %}
 </body>
 </html>
