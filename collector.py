@@ -9,6 +9,10 @@ from config import (
     DB_PATH,
     GUTENDEX_URL,
     LIMIT_REKORDOW,
+    OPENLIBRARY_FIELDS,
+    OPENLIBRARY_PAUZA_MIEDZY_STRONAMI,
+    OPENLIBRARY_QUERY,
+    OPENLIBRARY_URL,
 )
 
 
@@ -287,9 +291,159 @@ class BookFetcher:
 
         return surowe_licznik, dodano_razem
 
+    def pobierz_z_openlibrary(
+            self,
+            limit: int,
+            conn: sqlite3.Connection | None = None,
+            zapytanie: str = OPENLIBRARY_QUERY,
+            od_nowa: bool = False,
+    ) -> tuple[int, int]:
+        """Pobiera książki z Open Library Search API z bezpiecznym limitem tempa."""
+        surowe_licznik = 0
+        znormalizowane_paczka: list[dict] = []
+        dodano_razem = 0
+
+        zapisana_strona = 1
+        if conn is not None and not od_nowa:
+            raw_page = self._pobierz_stan(conn, "openlibrary_next_page")
+            if raw_page and raw_page.isdigit():
+                zapisana_strona = max(1, int(raw_page))
+
+        w_bazie_start = (
+            conn.execute("SELECT COUNT(*) FROM ksiazki WHERE zrodlo = 'openlibrary'").fetchone()[0]
+            if conn is not None
+            else 0
+        )
+        w_bazie_aktualnie = w_bazie_start
+        max_surowych = max(limit, limit * self.MAX_SUROWYCH_MNOZNIK)
+        strona = zapisana_strona
+        page_size = 5
+
+        if zapisana_strona > 1:
+            print(f"[openlibrary] Wznawianie od strony {strona} (w bazie: {w_bazie_aktualnie})")
+
+        while w_bazie_aktualnie < limit and surowe_licznik < max_surowych:
+            params = {
+                "q": zapytanie,
+                "page": strona,
+                "limit": page_size,
+                "fields": OPENLIBRARY_FIELDS,
+            }
+            t0 = time.perf_counter()
+            payload = self._pobierz_json(OPENLIBRARY_URL, params=params, timeout=(5, 25))
+            dt = time.perf_counter() - t0
+
+            docs = payload.get("docs") or []
+            if not docs:
+                break
+
+            for item in docs:
+                if not isinstance(item, dict):
+                    continue
+                surowe_licznik += 1
+                rek = self.normalizuj_rekord(item, "openlibrary")
+                if rek is not None:
+                    znormalizowane_paczka.append(rek)
+                if surowe_licznik >= max_surowych:
+                    break
+
+            if conn is not None:
+                nowe = self.zapisz_dokumenty(conn, znormalizowane_paczka, commit=False)
+                znormalizowane_paczka.clear()
+                dodano_razem += nowe
+                w_bazie_aktualnie += nowe
+                self._zapisz_stan(conn, "openlibrary_next_page", str(strona + 1))
+                conn.commit()
+            else:
+                dodano_razem += len(znormalizowane_paczka)
+                w_bazie_aktualnie += len(znormalizowane_paczka)
+                znormalizowane_paczka.clear()
+
+            print(
+                f"[openlibrary] strona {strona} ({dt:.2f}s) | "
+                f"surowych: {surowe_licznik}, w bazie: {w_bazie_aktualnie}/{limit} "
+                f"(+{dodano_razem} w tej sesji)"
+            )
+
+            strona += 1
+            if w_bazie_aktualnie < limit:
+                time.sleep(OPENLIBRARY_PAUZA_MIEDZY_STRONAMI)
+
+        return surowe_licznik, dodano_razem
+
     def normalizuj_rekord(self, surowy_rekord: dict, zrodlo: str = "gutendex") -> dict | None:
         """Przekształca rekord z Gutendex na wspólny schemat cech książki."""
-        if not isinstance(surowy_rekord, dict) or zrodlo != "gutendex":
+        if not isinstance(surowy_rekord, dict):
+            return None
+
+        if zrodlo == "openlibrary":
+            raw_key = str(surowy_rekord.get("key") or "").strip()
+            clean_key = raw_key.strip("/").split("/")[-1] if raw_key else ""
+            rekord_id = f"openlibrary:{clean_key}" if clean_key else ""
+
+            tytul_glowny = self._wyczysc_tekst(surowy_rekord.get("title"))
+            podtytul = self._wyczysc_tekst(surowy_rekord.get("subtitle"))
+            tytul = f"{tytul_glowny}: {podtytul}" if (tytul_glowny and podtytul) else tytul_glowny
+
+            autorzy = [
+                self._wyczysc_tekst(a)
+                for a in (surowy_rekord.get("author_name") or [])
+                if self._wyczysc_tekst(a)
+            ]
+            tematy = [
+                self._wyczysc_tekst(t)
+                for t in (surowy_rekord.get("subject") or [])
+                if self._wyczysc_tekst(t)
+            ]
+
+            liczba_stron = surowy_rekord.get("number_of_pages_median")
+            dodatek_stron = (
+                f"Liczba stron: {int(liczba_stron)}"
+                if isinstance(liczba_stron, (int, float)) and liczba_stron > 0
+                else ""
+            )
+            baza_opisu = ", ".join(tematy[:6]) if tematy else tytul
+            opis = f"{baza_opisu} ({dodatek_stron})" if (baza_opisu and dodatek_stron) else baza_opisu
+
+            rok = self._normalizuj_rok(surowy_rekord.get("first_publish_year"))
+            langs = surowy_rekord.get("language") or ["unknown"]
+            jezyk = self._normalizuj_jezyk(langs[0] if isinstance(langs, list) and langs else langs)
+            popularnosc = surowy_rekord.get("edition_count") or 0
+
+            if not rekord_id or not autorzy or not opis or not self._tytul_czytelny(tytul):
+                return None
+
+            unikalne_tematy: list[str] = []
+            for t in tematy:
+                if t not in unikalne_tematy:
+                    unikalne_tematy.append(t)
+                if len(unikalne_tematy) >= 10:
+                    break
+
+            try:
+                pop_int = max(0, int(popularnosc))
+            except (TypeError, ValueError):
+                pop_int = 0
+
+            rekord = {
+                "id": rekord_id,
+                "zrodlo": "openlibrary",
+                "tytul": tytul,
+                "opis": opis,
+                "autorzy": json.dumps(autorzy, ensure_ascii=False),
+                "rok": rok,
+                "jezyk": jezyk,
+                "tematy": json.dumps(unikalne_tematy, ensure_ascii=False),
+                "popularnosc": pop_int,
+                "liczba_autorow": len(autorzy),
+                "liczba_tematow": len(unikalne_tematy),
+                "dlugosc_tekstu": len(f"{tytul} {opis}".strip()),
+                "hash_tresci": "",
+            }
+            rekord["hash_tresci"] = self.oblicz_hash_dokumentu(rekord)
+            return rekord
+
+        if zrodlo != "gutendex":
             return None
 
         gid = surowy_rekord.get("id")
@@ -405,21 +559,33 @@ class BookFetcher:
         return conn.total_changes - int(przed)
 
     def uruchom(self, limit: int = LIMIT_REKORDOW) -> None:
-        """Pobiera i zapisuje książki z Gutendex do limitu."""
+        """Pobiera i zapisuje książki z wybranych źródeł do limitu."""
+        pobierz_gutendex = False
+        pobierz_openlibrary = True
+
         conn = self.polacz_z_baza()
         try:
             try:
-                surowe, dodano = self.pobierz_z_gutendex(limit, conn=conn)
-                print(
-                    f"[gutendex] koniec | pobrano surowych: {surowe}, "
-                    f"dodano unikatowych w sesji: {dodano}"
-                )
+                if pobierz_gutendex:
+                    surowe_g, dodano_g = self.pobierz_z_gutendex(limit, conn=conn)
+                    print(
+                        f"[gutendex] koniec | pobrano surowych: {surowe_g}, "
+                        f"dodano unikatowych w sesji: {dodano_g}"
+                    )
+
+                if pobierz_openlibrary:
+                    surowe_ol, dodano_ol = self.pobierz_z_openlibrary(limit, conn=conn)
+                    print(
+                        f"[openlibrary] koniec | pobrano surowych: {surowe_ol}, "
+                        f"dodano unikatowych w sesji: {dodano_ol}"
+                    )
             except KeyboardInterrupt:
                 conn.commit()
-                print("\n[gutendex] Przerwano ręcznie (Ctrl+C). Stan zapisany — kolejne uruchomienie wznowi pobieranie.")
+                print(
+                    "\n[pobieranie] Przerwano ręcznie (Ctrl+C). Stan zapisany — kolejne uruchomienie wznowi pobieranie.")
             except requests.RequestException as exc:
                 conn.commit()
-                print(f"[gutendex] Przerwano po błędzie połączenia: {exc}. Kolejne uruchomienie wznowi pobieranie.")
+                print(f"[pobieranie] Przerwano po błędzie połączenia: {exc}. Kolejne uruchomienie wznowi pobieranie.")
 
             razem = conn.execute("SELECT COUNT(*) FROM ksiazki").fetchone()[0]
             print(f"Łącznie rekordów w '{self.db_path}': {razem}")

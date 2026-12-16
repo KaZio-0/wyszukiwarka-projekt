@@ -16,5 +16,11 @@ PER_PAGE = 50
 TOP_K = 10
 
 # Domyslne zapytania do katalogow ksiazkowych
-OPENLIBRARY_QUERY = "history OR science OR literature OR philosophy"
+OPENLIBRARY_QUERY = "history"
 ARCHIVE_QUERY = "mediatype:texts AND language:(eng OR pol)"
+
+OPENLIBRARY_FIELDS = (
+    "key,title,subtitle,author_name,first_publish_year,"
+    "language,subject,edition_count,number_of_pages_median"
+)
+OPENLIBRARY_PAUZA_MIEDZY_STRONAMI = 1.5
