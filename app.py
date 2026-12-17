@@ -7,7 +7,12 @@ from search_engine import SearchEngine
 
 app = Flask(__name__)
 engine = SearchEngine()
-
+DOSTEPNE_JEZYKI = sorted(
+    {str(dok.get("jezyk") or "").strip().lower() for dok in engine.dokumenty if dok.get("jezyk")}
+)
+DOSTEPNE_ZRODLA = sorted(
+    {str(dok.get("zrodlo") or "").strip().lower() for dok in engine.dokumenty if dok.get("zrodlo")}
+)
 
 def _parsuj_int(wartosc: str | None) -> int | None:
     """Bezpiecznie zamienia parametr tekstowy z formularza na int lub None."""
@@ -75,13 +80,6 @@ def index():
         except ValueError as exc:
             blad = str(exc)
 
-    dostepne_jezyki = sorted(
-        {str(dok.get("jezyk") or "").strip().lower() for dok in engine.dokumenty if dok.get("jezyk")}
-    )
-    dostepne_zrodla = sorted(
-        {str(dok.get("zrodlo") or "").strip().lower() for dok in engine.dokumenty if dok.get("zrodlo")}
-    )
-
     return render_template(
         "strona.html",
         zapytanie=zapytanie,
@@ -91,8 +89,8 @@ def index():
         wyniki=wyniki,
         liczba_wynikow=len(wyniki),
         liczba_dokumentow=len(engine.dokumenty),
-        dostepne_jezyki=dostepne_jezyki,
-        dostepne_zrodla=dostepne_zrodla,
+        dostepne_jezyki=DOSTEPNE_JEZYKI,
+        dostepne_zrodla=DOSTEPNE_ZRODLA,
         blad=blad,
     )
 

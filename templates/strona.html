@@ -182,7 +182,7 @@
                         <strong>Score ({{ dok.model }}):</strong> {{ dok.score }}
                     </div>
                     {% if dok.fragment %}
-                        <p class="result-snippet">{{ dok.fragment }}</p>
+                        <p class="result-snippet">{{ dok.fragment | safe }}</p>
                     {% endif %}
                 </article>
             {% endfor %}

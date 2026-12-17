@@ -1,9 +1,12 @@
+import html
 import json
 import re
 import sqlite3
+from pathlib import Path
 from typing import Any
 
 import numpy as np
+import requests
 from rank_bm25 import BM25Okapi
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
@@ -15,18 +18,57 @@ class SearchEngine:
     """Wczytuje dokumenty z bazy, filtruje je oraz realizuje wyszukiwanie i ranking."""
 
     _TOKEN_RE = re.compile(r"[0-9a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+")
+    _DIFFS_URL = "https://lewoniewski.info/diffs.txt"
 
     def __init__(self, db_path: str = DB_PATH) -> None:
-        """Inicjalizuje silnik wyszukiwania i przygotowuje struktury danych."""
+        """Inicjalizuje silnik wyszukiwania, lematyzację oraz indeksy raz przy starcie."""
         self.db_path = db_path
+        self._mapa_lematow: dict[str, str] = self._zaladuj_slownik_lematow()
         self.dokumenty: list[dict[str, Any]] = self.wczytaj_dokumenty()
+        self._id_to_idx: dict[str, int] = {
+            str(dok.get("id")): idx for idx, dok in enumerate(self.dokumenty)
+        }
+
+        # Przetwarzamy korpus raz — wynik trafia jednocześnie do TF-IDF i BM25
+        korpus_tokeny = [self._tokenizuj(dok.get("_tekst") or "") for dok in self.dokumenty]
+        korpus_teksty = [" ".join(tokeny) for tokeny in korpus_tokeny]
+
+        if korpus_teksty:
+            self._tfidf_vectorizer = TfidfVectorizer(lowercase=True, ngram_range=(1, 2))
+            self._tfidf_matrix = self._tfidf_vectorizer.fit_transform(korpus_teksty)
+            self._bm25 = BM25Okapi(korpus_tokeny)
+        else:
+            self._tfidf_vectorizer = None
+            self._tfidf_matrix = None
+            self._bm25 = None
 
     @classmethod
-    def _tokenizuj(cls, tekst: str) -> list[str]:
-        """Dzieli tekst na znormalizowane tokeny do rankingu BM25."""
+    def _zaladuj_slownik_lematow(cls, sciezka: Path | None = None) -> dict[str, str]:
+        """Wczytuje słownik lematyzacji (forma -> baza) z pliku lokalnego lub z internetu."""
+        plik = sciezka or Path(__file__).resolve().parent / "diffs.txt"
+        if not plik.exists():
+            try:
+                resp = requests.get(cls._DIFFS_URL, timeout=10)
+                resp.raise_for_status()
+                plik.write_text(resp.text, encoding="utf-8")
+            except requests.RequestException:
+                return {}
+
+        mapa: dict[str, str] = {}
+        for linia in plik.read_text(encoding="utf-8").splitlines():
+            czesci = linia.strip().split()
+            if len(czesci) >= 2:
+                mapa[czesci[0].lower()] = czesci[1].lower()
+        return mapa
+
+    def _tokenizuj(self, tekst: str) -> list[str]:
+        """Dzieli tekst na małe tokeny i zamienia je na formy podstawowe ze słownika."""
         if not tekst:
             return []
-        return [t.lower() for t in cls._TOKEN_RE.findall(tekst)]
+        tokeny = [t.lower() for t in self._TOKEN_RE.findall(tekst)]
+        if not self._mapa_lematow:
+            return tokeny
+        return [self._mapa_lematow.get(t, t) for t in tokeny]
 
     @staticmethod
     def _parsuj_liste_json(wartosc: Any) -> list[str]:
@@ -44,15 +86,29 @@ class SearchEngine:
         return [str(wartosc)]
 
     @staticmethod
+    def _podswietl_slowa(fragment: str, slowa: list[str]) -> str:
+        """Bezpiecznie ucieka HTML i owija dopasowane słowa w tagi <mark>."""
+        bezpieczny = html.escape(fragment)
+        if not slowa:
+            return bezpieczny
+        unikalne = sorted(set(slowa), key=len, reverse=True)
+        wzorzec = re.compile(
+            r"\b(" + "|".join(re.escape(s) for s in unikalne) + r")\b",
+            flags=re.IGNORECASE,
+        )
+        return wzorzec.sub(r"<mark>\1</mark>", bezpieczny)
+
+    @staticmethod
     def _buduj_fragment(tekst: str, zapytanie: str, dlugosc: int = 220) -> str:
-        """Zwraca krótki fragment tekstu wokół pierwszego dopasowanego słowa."""
+        """Zwraca krótki fragment tekstu wokół pierwszego dopasowanego słowa z podświetleniem."""
         if not tekst:
             return ""
         czysty = re.sub(r"\s+", " ", tekst).strip()
-        if len(czysty) <= dlugosc:
-            return czysty
-
         slowa = [s.lower() for s in re.findall(r"[0-9a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{3,}", zapytanie)]
+
+        if len(czysty) <= dlugosc:
+            return SearchEngine._podswietl_slowa(czysty, slowa)
+
         niski = czysty.lower()
         idx = -1
         for slowo in slowa:
@@ -62,7 +118,7 @@ class SearchEngine:
                 break
 
         if idx == -1:
-            return czysty[:dlugosc].rstrip() + "..."
+            return SearchEngine._podswietl_slowa(czysty[:dlugosc].rstrip() + "...", slowa)
 
         start = max(0, idx - dlugosc // 3)
         koniec = min(len(czysty), start + dlugosc)
@@ -71,7 +127,7 @@ class SearchEngine:
             fragment = "..." + fragment
         if koniec < len(czysty):
             fragment = fragment + "..."
-        return fragment
+        return SearchEngine._podswietl_slowa(fragment, slowa)
 
     def wczytaj_dokumenty(self) -> list[dict[str, Any]]:
         """Pobiera dokumenty (ksiazki) z bazy danych i normalizuje ich pola."""
@@ -100,7 +156,6 @@ class SearchEngine:
             autorzy_str = ", ".join(autorzy_lista)
             tematy_str = ", ".join(tematy_lista)
 
-            # Pole tekstowe łączące kluczowe atrybuty dokumentu pod indeksowanie/ranking
             tekst_indeksowany = " ".join(
                 part for part in (tytul, tytul, autorzy_str, tematy_str, opis) if part
             )
@@ -130,7 +185,7 @@ class SearchEngine:
     def filtruj_dokumenty(
         self, dokumenty: list[dict[str, Any]], filtry: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
-        """Ogranicza liste dokumentow do spelniajacych zadane kryteria filtrowania."""
+        """Ogranicza listę dokumentów do spełniających zadane kryteria filtrowania."""
         if not filtry:
             return list(dokumenty)
 
@@ -202,30 +257,37 @@ class SearchEngine:
 
         return rezultaty
 
+    def _pobierz_indeksy(self, dokumenty: list[dict[str, Any]]) -> list[int]:
+        """Zwraca listę oryginalnych indeksów dokumentów w globalnym korpusie."""
+        return [
+            self._id_to_idx[str(dok.get("id"))]
+            for dok in dokumenty
+            if str(dok.get("id")) in self._id_to_idx
+        ]
+
     def rankuj_tfidf(
         self, zapytanie: str, dokumenty: list[dict[str, Any]], top_k: int = TOP_K
     ) -> list[dict[str, Any]]:
-        """Ocenia i sortuje dokumenty wzgledem zapytania przy uzyciu modelu TF-IDF."""
-        if not dokumenty or not (zapytanie or "").strip():
+        """Ocenia i sortuje dokumenty względem zlematyzowanego zapytania metodą TF-IDF."""
+        if not dokumenty or not (zapytanie or "").strip() or self._tfidf_vectorizer is None:
             return []
 
-        korpus = [
-            dok.get("_tekst")
-            or " ".join(
-                str(dok.get(pole) or "")
-                for pole in ("tytul", "autorzy_str", "tematy_str", "opis")
-            )
-            for dok in dokumenty
-        ]
+        zapytanie_tokeny = self._tokenizuj(zapytanie)
+        if not zapytanie_tokeny:
+            return []
 
-        vectorizer = TfidfVectorizer(lowercase=True, ngram_range=(1, 2))
-        macierz_dok = vectorizer.fit_transform(korpus)
-        wektor_zapytania = vectorizer.transform([zapytanie])
-        podobienstwa = cosine_similarity(wektor_zapytania, macierz_dok).ravel()
+        indeksy = self._pobierz_indeksy(dokumenty)
+        if not indeksy:
+            return []
+
+        wektor_zapytania = self._tfidf_vectorizer.transform([" ".join(zapytanie_tokeny)])
+        podmacierz = self._tfidf_matrix[indeksy]
+        podobienstwa = cosine_similarity(wektor_zapytania, podmacierz).ravel()
+        dok_dopasowane = [self.dokumenty[i] for i in indeksy]
 
         return self._przygotuj_wyniki(
             zapytanie=zapytanie,
-            dokumenty=dokumenty,
+            dokumenty=dok_dopasowane,
             wyniki_surowe=podobienstwa,
             top_k=top_k,
             nazwa_modelu="tfidf",
@@ -234,31 +296,26 @@ class SearchEngine:
     def rankuj_bm25(
         self, zapytanie: str, dokumenty: list[dict[str, Any]], top_k: int = TOP_K
     ) -> list[dict[str, Any]]:
-        """Ocenia i sortuje dokumenty wzgledem zapytania przy uzyciu algorytmu BM25."""
-        if not dokumenty or not (zapytanie or "").strip():
+        """Ocenia i sortuje dokumenty względem zlematyzowanego zapytania metodą BM25."""
+        if not dokumenty or not (zapytanie or "").strip() or self._bm25 is None:
             return []
 
-        korpus_tokeny = [
-            self._tokenizuj(
-                dok.get("_tekst")
-                or " ".join(
-                    str(dok.get(pole) or "")
-                    for pole in ("tytul", "autorzy_str", "tematy_str", "opis")
-                )
-            )
-            for dok in dokumenty
-        ]
         zapytanie_tokeny = self._tokenizuj(zapytanie)
         if not zapytanie_tokeny:
             return []
 
-        bm25 = BM25Okapi(korpus_tokeny)
-        wyniki = np.asarray(bm25.get_scores(zapytanie_tokeny), dtype=float)
+        indeksy = self._pobierz_indeksy(dokumenty)
+        if not indeksy:
+            return []
+
+        wszystkie_wyniki = np.asarray(self._bm25.get_scores(zapytanie_tokeny), dtype=float)
+        wyniki_podzbior = wszystkie_wyniki[indeksy]
+        dok_dopasowane = [self.dokumenty[i] for i in indeksy]
 
         return self._przygotuj_wyniki(
             zapytanie=zapytanie,
-            dokumenty=dokumenty,
-            wyniki_surowe=wyniki,
+            dokumenty=dok_dopasowane,
+            wyniki_surowe=wyniki_podzbior,
             top_k=top_k,
             nazwa_modelu="bm25",
         )
@@ -270,7 +327,7 @@ class SearchEngine:
         filtry: dict[str, Any] | None = None,
         top_k: int = TOP_K,
     ) -> list[dict[str, Any]]:
-        """Glowna metoda wyszukiwania laczaca filtrowanie z wybranym modelem rankingowym."""
+        """Główna metoda wyszukiwania łącząca filtrowanie z wybranym modelem rankingowym."""
         przefiltrowane = self.filtruj_dokumenty(self.dokumenty, filtry=filtry)
         if not przefiltrowane:
             return []
