@@ -4,6 +4,9 @@ import re
 import sqlite3
 from pathlib import Path
 from typing import Any
+import difflib
+from collections import Counter
+
 
 import numpy as np
 import requests
@@ -43,6 +46,19 @@ class SearchEngine:
             self._bm25 = None
 
         self._cache: dict[tuple, list[dict[str, Any]]] = {}
+
+        surowe_slowa = [
+            w.lower()
+            for dok in self.dokumenty
+            for w in re.findall(
+                r"[a-zA-Z]{3,}",
+                f"{dok.get('tytul', '')} {dok.get('opis', '')} {dok.get('tematy_str', '')}",
+            )
+        ]
+        self._licznik_termow = Counter(surowe_slowa)
+        self._slownik_termow: list[str] = [
+            t for t, ile in self._licznik_termow.most_common() if ile >= 5
+        ]
 
     @classmethod
     def _zaladuj_slownik_lematow(cls, sciezka: Path | None = None) -> dict[str, str]:
@@ -321,6 +337,33 @@ class SearchEngine:
             top_k=top_k,
             nazwa_modelu="bm25",
         )
+
+    def popraw_zapytanie(self, zapytanie: str) -> str | None:
+        """Zwraca poprawioną wersję zapytania na podstawie pełnych słów z korpusu."""
+        tokeny = re.findall(r"[a-zA-Z]{2,}", zapytanie.lower())
+        if not tokeny or not self._slownik_termow:
+            return None
+
+        poprawione: list[str] = []
+        zmieniono = False
+
+        for tok in tokeny:
+            if tok in self._licznik_termow and self._licznik_termow[tok] >= 5:
+                poprawione.append(tok)
+                continue
+            if len(tok) < 3:
+                poprawione.append(tok)
+                continue
+
+            dopasowania = difflib.get_close_matches(tok, self._slownik_termow, n=5, cutoff=0.75)
+            if dopasowania:
+                najlepsze = max(dopasowania, key=lambda w: self._licznik_termow[w])
+                poprawione.append(najlepsze)
+                zmieniono = True
+            else:
+                poprawione.append(tok)
+
+        return " ".join(poprawione) if zmieniono else None
 
     def szukaj(
             self,

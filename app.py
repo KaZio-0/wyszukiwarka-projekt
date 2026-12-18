@@ -14,6 +14,7 @@ DOSTEPNE_ZRODLA = sorted(
     {str(dok.get("zrodlo") or "").strip().lower() for dok in engine.dokumenty if dok.get("zrodlo")}
 )
 
+
 def _parsuj_int(wartosc: str | None) -> int | None:
     """Bezpiecznie zamienia parametr tekstowy z formularza na int lub None."""
     if wartosc is None:
@@ -68,6 +69,7 @@ def index():
     filtry = _buduj_filtry(request.args)
     wyniki: list[dict[str, Any]] = []
     blad: str | None = None
+    sugestia: str | None = None
 
     if zapytanie:
         try:
@@ -77,6 +79,7 @@ def index():
                 filtry=filtry or None,
                 top_k=top_k,
             )
+            sugestia = engine.popraw_zapytanie(zapytanie) if not wyniki else None
         except ValueError as exc:
             blad = str(exc)
 
@@ -92,8 +95,9 @@ def index():
         dostepne_jezyki=DOSTEPNE_JEZYKI,
         dostepne_zrodla=DOSTEPNE_ZRODLA,
         blad=blad,
+        sugestia=sugestia,
     )
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=True, port=5001)

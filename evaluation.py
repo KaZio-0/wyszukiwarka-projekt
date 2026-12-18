@@ -6,6 +6,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+import json
+
 
 from config import BASE_DIR, TOP_K
 from search_engine import SearchEngine
@@ -94,16 +96,20 @@ def oblicz_metryki(
             "f1_at_k": 0.0,
             "ap": 0.0,
             "trafienia_w_top_k": 0.0,
+            "rr": 0.0,
         }
 
     trafienia = 0
     suma_precyzji = 0.0
+    pierwsze_trafienie = 0.0
 
     for ranga, dok in enumerate(top_wyniki, start=1):
         dok_id = str(dok.get("id") or "")
         if dok_id in zestaw_oczekiwanych:
             trafienia += 1
             suma_precyzji += trafienia / ranga
+            if pierwsze_trafienie == 0.0:
+                pierwsze_trafienie = 1.0 / ranga
 
     precision = trafienia / k if k > 0 else 0.0
     recall = trafienia / len(zestaw_oczekiwanych)
@@ -120,6 +126,7 @@ def oblicz_metryki(
         "f1_at_k": round(f1, 4),
         "ap": round(ap, 4),
         "trafienia_w_top_k": float(trafienia),
+        "rr": round(pierwsze_trafienie, 4),
     }
 
 
@@ -157,6 +164,7 @@ def zmierz_wydajnosc(
     sredni_r = float(np.mean([m["recall_at_k"] for m in metryki_zapytan])) if metryki_zapytan else 0.0
     sredni_f1 = float(np.mean([m["f1_at_k"] for m in metryki_zapytan])) if metryki_zapytan else 0.0
     map_score = float(np.mean([m["ap"] for m in metryki_zapytan])) if metryki_zapytan else 0.0
+    mrr_score = float(np.mean([m["rr"] for m in metryki_zapytan])) if metryki_zapytan else 0.0
 
     return {
         "model": model,
@@ -170,6 +178,7 @@ def zmierz_wydajnosc(
         "f1_at_k": round(sredni_f1, 4),
         "map": round(map_score, 4),
         "szczegoly": metryki_zapytan,
+        "mrr": round(mrr_score, 4),
     }
 
 
@@ -327,11 +336,16 @@ def uruchom_ewaluacje(top_k: int = TOP_K) -> dict[str, Any]:
             f"Recall@{top_k}={statystyki['recall_at_k']:.4f} | "
             f"F1@{top_k}={statystyki['f1_at_k']:.4f} | "
             f"MAP={statystyki['map']:.4f} | "
+            f"MRR={statystyki['mrr']:.4f} | "
             f"średni czas={statystyki['sredni_czas_ms']:.2f} ms"
         )
 
     wykresy = generuj_wykresy(wyniki, dokumenty=engine.dokumenty)
     print(f"Zapisano wykresów: {len(wykresy)} -> {CHARTS_DIR}")
+    sciezka_raport = CHARTS_DIR / "raport_ewaluacji.json"
+    with open(sciezka_raport, "w", encoding="utf-8") as f:
+        json.dump(wyniki, f, ensure_ascii=False, indent=2)
+    print(f"Zapisano raport JSON -> {sciezka_raport}")
     return wyniki
 
 

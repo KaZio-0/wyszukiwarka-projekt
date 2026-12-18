@@ -167,6 +167,11 @@
     {% endif %}
 
     {% if zapytanie and not blad %}
+        {% if sugestia %}
+            <p style="margin: 12px 0; color: #374151;">
+                Czy chodziło Ci o: <a href="/?q={{ sugestia }}&model={{ model }}">{{ sugestia }}</a>?
+            </p>
+        {% endif %}
         {% if wyniki %}
             {% for dok in wyniki %}
                 <article class="result-card">
