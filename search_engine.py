@@ -2,11 +2,9 @@ import html
 import json
 import re
 import sqlite3
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
-import difflib
-from collections import Counter
-
 
 import numpy as np
 import requests
@@ -17,10 +15,55 @@ from sklearn.metrics.pairwise import cosine_similarity
 from config import DB_PATH, TOP_K
 
 
+def _k_gramy(slowo: str, k: int = 2) -> set[str]:
+    """Zwraca zbiór znakowych k-gramów dla danego wyrazu."""
+    if len(slowo) < k:
+        return {slowo} if slowo else set()
+    return {slowo[i : i + k] for i in range(len(slowo) - k + 1)}
+
+
+def _podobienstwo_jaccarda(s1: str, s2: str, k: int = 2) -> float:
+    """Oblicza współczynnik podobieństwa Jaccarda dla zbiorów k-gramów."""
+    zbior1 = _k_gramy(s1, k)
+    zbior2 = _k_gramy(s2, k)
+    suma = len(zbior1 | zbior2)
+    return len(zbior1 & zbior2) / suma if suma > 0 else 0.0
+
+
+def _odleglosc_damerau_levenshteina(s1: str, s2: str) -> int:
+    """Oblicza odległość Damerau-Levenshteina metodą programowania dynamicznego."""
+    n, m = len(s1), len(s2)
+    dp = [[0] * (m + 1) for _ in range(n + 1)]
+
+    for i in range(n + 1):
+        dp[i][0] = i
+    for j in range(m + 1):
+        dp[0][j] = j
+
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            koszt = 0 if s1[i - 1] == s2[j - 1] else 1
+            dp[i][j] = min(
+                dp[i - 1][j] + 1,          # usunięcie
+                dp[i][j - 1] + 1,          # wstawienie
+                dp[i - 1][j - 1] + koszt,  # zamiana / dopasowanie
+            )
+            if (
+                i > 1
+                and j > 1
+                and s1[i - 1] == s2[j - 2]
+                and s1[i - 2] == s2[j - 1]
+            ):
+                dp[i][j] = min(dp[i][j], dp[i - 2][j - 2] + 1)  # transpozycja
+
+    return dp[n][m]
+
+
 class SearchEngine:
     """Wczytuje dokumenty z bazy, filtruje je oraz realizuje wyszukiwanie i ranking."""
 
     _TOKEN_RE = re.compile(r"[0-9a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+")
+    _SLOWO_RE = re.compile(r"[0-9a-zA-ZÀ-ž]+")
     _DIFFS_URL = "https://lewoniewski.info/diffs.txt"
 
     def __init__(self, db_path: str = DB_PATH) -> None:
@@ -47,18 +90,24 @@ class SearchEngine:
 
         self._cache: dict[tuple, list[dict[str, Any]]] = {}
 
+        # Słownik do korekty literówek z surowych, pełnych wyrazów (przed lematyzacją)
         surowe_slowa = [
             w.lower()
             for dok in self.dokumenty
-            for w in re.findall(
-                r"[a-zA-Z]{3,}",
-                f"{dok.get('tytul', '')} {dok.get('opis', '')} {dok.get('tematy_str', '')}",
+            for w in self._SLOWO_RE.findall(
+                f"{dok.get('tytul', '')} {dok.get('autorzy_str', '')} "
+                f"{dok.get('opis', '')} {dok.get('tematy_str', '')}"
             )
+            if w.isalpha() and len(w) >= 3
         ]
         self._licznik_termow = Counter(surowe_slowa)
         self._slownik_termow: list[str] = [
             t for t, ile in self._licznik_termow.most_common() if ile >= 5
         ]
+        self._indeks_2gramow: dict[str, set[str]] = defaultdict(set)
+        for slowo in self._slownik_termow:
+            for gram in _k_gramy(slowo, k=2):
+                self._indeks_2gramow[gram].add(slowo)
 
     @classmethod
     def _zaladuj_slownik_lematow(cls, sciezka: Path | None = None) -> dict[str, str]:
@@ -339,8 +388,8 @@ class SearchEngine:
         )
 
     def popraw_zapytanie(self, zapytanie: str) -> str | None:
-        """Zwraca poprawioną wersję zapytania na podstawie pełnych słów z korpusu."""
-        tokeny = re.findall(r"[a-zA-Z]{2,}", zapytanie.lower())
+        """Poprawia literówki: indeks 2-gramów + Jaccard -> Damerau-Levenshtein + częstość."""
+        tokeny = [t.lower() for t in self._SLOWO_RE.findall(zapytanie) if t.isalnum()]
         if not tokeny or not self._slownik_termow:
             return None
 
@@ -348,16 +397,47 @@ class SearchEngine:
         zmieniono = False
 
         for tok in tokeny:
-            if tok in self._licznik_termow and self._licznik_termow[tok] >= 5:
-                poprawione.append(tok)
-                continue
-            if len(tok) < 3:
+            # Zachowujemy cyfry, bardzo krótkie tokeny oraz znane słowa ze słownika
+            if not tok.isalpha() or len(tok) < 3 or self._licznik_termow.get(tok, 0) >= 5:
                 poprawione.append(tok)
                 continue
 
-            dopasowania = difflib.get_close_matches(tok, self._slownik_termow, n=5, cutoff=0.75)
+            max_dystans = 1 if len(tok) <= 4 else 2
+            prog_jaccard = 0.1 if len(tok) <= 5 else 0.2
+
+            # 1. Kandydaci z indeksu 2-gramów + filtracja współczynnikiem Jaccarda
+            kandydaci: set[str] = set()
+            for gram in _k_gramy(tok, k=2):
+                kandydaci.update(self._indeks_2gramow.get(gram, ()))
+
+            ocenieni = [
+                (j, w)
+                for w in kandydaci
+                if abs(len(w) - len(tok)) <= max_dystans
+                and (j := _podobienstwo_jaccarda(tok, w, k=2)) >= prog_jaccard
+            ]
+            ocenieni.sort(key=lambda item: (-item[0], -self._licznik_termow[item[1]]))
+            top_kandydaci = [w for _, w in ocenieni[:500]]
+
+            # Awaryjnie dla krótkich słów (np. "fro" -> "for", gdy brak wspólnych 2-gramów)
+            if not top_kandydaci and len(tok) <= 5:
+                top_kandydaci = [
+                    w for w in self._slownik_termow if abs(len(w) - len(tok)) <= max_dystans
+                ]
+
+            # 2. Damerau-Levenshtein na wybranych kandydatach
+            dopasowania = [
+                (dyst, w)
+                for w in top_kandydaci
+                if (dyst := _odleglosc_damerau_levenshteina(tok, w)) <= max_dystans
+            ]
+
             if dopasowania:
-                najlepsze = max(dopasowania, key=lambda w: self._licznik_termow[w])
+                # Najmniejsza odległość; przy remisie najczęstsze słowo w korpusie
+                _, najlepsze = min(
+                    dopasowania,
+                    key=lambda item: (item[0], -self._licznik_termow[item[1]]),
+                )
                 poprawione.append(najlepsze)
                 zmieniono = True
             else:
@@ -366,18 +446,21 @@ class SearchEngine:
         return " ".join(poprawione) if zmieniono else None
 
     def szukaj(
-            self,
-            zapytanie: str,
-            model: str = "bm25",
-            filtry: dict[str, Any] | None = None,
-            top_k: int = TOP_K,
+        self,
+        zapytanie: str,
+        model: str = "bm25",
+        filtry: dict[str, Any] | None = None,
+        top_k: int = TOP_K,
+        uzyj_cache: bool = True,
     ) -> list[dict[str, Any]]:
         """Główna metoda wyszukiwania z prostym cache w pamięci."""
         wybrany_model = (model or "bm25").strip().lower()
-        klucz_filtrow = tuple(sorted((k, str(v)) for k, v in (filtry or {}).items() if v is not None and v != ""))
+        klucz_filtrow = tuple(
+            sorted((k, str(v)) for k, v in (filtry or {}).items() if v is not None and v != "")
+        )
         klucz_cache = (zapytanie.strip().lower(), wybrany_model, klucz_filtrow, int(top_k))
 
-        if klucz_cache in self._cache:
+        if uzyj_cache and klucz_cache in self._cache:
             return self._cache[klucz_cache]
 
         przefiltrowane = self.filtruj_dokumenty(self.dokumenty, filtry=filtry)
@@ -391,8 +474,8 @@ class SearchEngine:
         else:
             raise ValueError(f"Nieznany model rankingowy: '{model}'. Użyj 'tfidf' lub 'bm25'.")
 
-        if len(self._cache) >= 128:
-            self._cache.pop(next(iter(self._cache)))
-        self._cache[klucz_cache] = wyniki
+        if uzyj_cache:
+            if len(self._cache) >= 128:
+                self._cache.pop(next(iter(self._cache)))
+            self._cache[klucz_cache] = wyniki
         return wyniki
-

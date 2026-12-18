@@ -1,6 +1,9 @@
+from collections import deque
+import time
 from typing import Any
 
-from flask import Flask, render_template, request
+from flask import Flask, jsonify, render_template, request
+import numpy as np
 
 from config import TOP_K
 from search_engine import SearchEngine
@@ -13,6 +16,10 @@ DOSTEPNE_JEZYKI = sorted(
 DOSTEPNE_ZRODLA = sorted(
     {str(dok.get("zrodlo") or "").strip().lower() for dok in engine.dokumenty if dok.get("zrodlo")}
 )
+_CZASY_SLA_MS: dict[str, deque[float]] = {
+    "tfidf": deque(maxlen=500),
+    "bm25": deque(maxlen=500),
+}
 
 
 def _parsuj_int(wartosc: str | None) -> int | None:
@@ -55,6 +62,32 @@ def _buduj_filtry(args: Any) -> dict[str, Any]:
     return filtry
 
 
+@app.route("/api/sla", methods=["GET"])
+def api_sla():
+    """Zwraca telemetrię opóźnień potoku wyszukiwania (P50 / P95 / P99 w ms)."""
+    statystyki: dict[str, Any] = {}
+    for nazwa_modelu, probki in _CZASY_SLA_MS.items():
+        if not probki:
+            statystyki[nazwa_modelu] = {
+                "liczba_pomiarow": 0,
+                "sredni_czas_ms": None,
+                "p50_ms": None,
+                "p95_ms": None,
+                "p99_ms": None,
+            }
+            continue
+        arr = np.asarray(probki, dtype=float)
+        p50, p95, p99 = np.percentile(arr, [50, 95, 99])
+        statystyki[nazwa_modelu] = {
+            "liczba_pomiarow": len(probki),
+            "sredni_czas_ms": round(float(np.mean(arr)), 2),
+            "p50_ms": round(float(p50), 2),
+            "p95_ms": round(float(p95), 2),
+            "p99_ms": round(float(p99), 2),
+        }
+    return jsonify(statystyki)
+
+
 @app.route("/", methods=["GET"])
 def index():
     """Obsługuje główny widok wyszukiwarki, parametry zapytania, model oraz filtry."""
@@ -73,13 +106,17 @@ def index():
 
     if zapytanie:
         try:
+            start = time.perf_counter()
             wyniki = engine.szukaj(
                 zapytanie=zapytanie,
                 model=model,
                 filtry=filtry or None,
                 top_k=top_k,
             )
-            sugestia = engine.popraw_zapytanie(zapytanie) if not wyniki else None
+            czas_ms = (time.perf_counter() - start) * 1000.0
+            _CZASY_SLA_MS[model].append(czas_ms)
+
+            sugestia = engine.popraw_zapytanie(zapytanie)
         except ValueError as exc:
             blad = str(exc)
 
