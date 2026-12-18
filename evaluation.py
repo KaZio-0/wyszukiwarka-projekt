@@ -197,13 +197,14 @@ def generuj_wykresy(
     for idx, model in enumerate(modele):
         wartosci = [wyniki_ewaluacji[model].get(k, 0.0) for k in metryki_klucze]
         przesuniecie = (idx - (len(modele) - 1) / 2) * szerokosc
-        ax.bar(x + przesuniecie, wartosci, width=szerokosc, label=model.upper())
+        bars = ax.bar(x + przesuniecie, wartosci, width=szerokosc, label=model.upper())
+        ax.bar_label(bars, fmt="%.4f", padding=3, fontsize=8)
 
     ax.set_title("Porównanie jakości wyszukiwania: TF-IDF vs BM25")
     ax.set_ylabel("Wartość miary")
     ax.set_xticks(x)
     ax.set_xticklabels(metryki_etykiety)
-    ax.set_ylim(0.0, 1.05)
+    ax.set_ylim(0.0, 1.12)
     ax.grid(axis="y", linestyle="--", alpha=0.4)
     ax.legend()
     fig.tight_layout()
@@ -258,6 +259,56 @@ def generuj_wykresy(
             fig.savefig(sciezka_jezyki, dpi=150)
             plt.close(fig)
             zapisane.append(sciezka_jezyki)
+
+        # 4. Histogram: rozkład długości tekstów (opis + tytuł) w korpusie
+        dlugosci = [int(d.get("dlugosc_tekstu") or 0) for d in dokumenty if d.get("dlugosc_tekstu")]
+        if dlugosci:
+            granica = float(np.percentile(dlugosci, 95))
+            dlugosci_przyciete = [x for x in dlugosci if x <= granica]
+
+            fig, ax = plt.subplots(figsize=(7.5, 4.2))
+            ax.hist(dlugosci_przyciete, bins=30, edgecolor="white")
+            ax.set_title("Rozkład długości tekstów dokumentów (do 95. percentyla)")
+            ax.set_xlabel("Długość tekstu [znaki]")
+            ax.set_ylabel("Liczba dokumentów")
+            ax.grid(axis="y", linestyle="--", alpha=0.4)
+            fig.tight_layout()
+
+            sciezka_hist = wyjscie_dir / "histogram_dlugosci_tekstow.png"
+            fig.savefig(sciezka_hist, dpi=150)
+            plt.close(fig)
+            zapisane.append(sciezka_hist)
+
+        # 5. Heatmapa korelacji cech liczbowych dokumentów
+        pola = ["popularnosc", "liczba_autorow", "liczba_tematow", "dlugosc_tekstu"]
+        etykiety_pol = ["Popularność", "Liczba autorów", "Liczba tematów", "Długość tekstu"]
+        macierz_danych = np.array(
+            [[float(d.get(p) or 0) for p in pola] for d in dokumenty],
+            dtype=float,
+        )
+        if macierz_danych.shape[0] > 1:
+            korelacja = np.corrcoef(macierz_danych, rowvar=False)
+            korelacja = np.nan_to_num(korelacja, nan=0.0)
+
+            fig, ax = plt.subplots(figsize=(6.2, 5.2))
+            im = ax.imshow(korelacja, cmap="coolwarm", vmin=-1.0, vmax=1.0)
+            fig.colorbar(im, ax=ax, shrink=0.8)
+
+            ax.set_xticks(np.arange(len(etykiety_pol)))
+            ax.set_yticks(np.arange(len(etykiety_pol)))
+            ax.set_xticklabels(etykiety_pol, rotation=20, ha="right")
+            ax.set_yticklabels(etykiety_pol)
+            ax.set_title("Korelacja cech liczbowych dokumentów")
+
+            for i in range(len(etykiety_pol)):
+                for j in range(len(etykiety_pol)):
+                    ax.text(j, i, f"{korelacja[i, j]:.2f}", ha="center", va="center", color="black")
+
+            fig.tight_layout()
+            sciezka_heat = wyjscie_dir / "heatmapa_korelacji_cech.png"
+            fig.savefig(sciezka_heat, dpi=150)
+            plt.close(fig)
+            zapisane.append(sciezka_heat)
 
     return zapisane
 

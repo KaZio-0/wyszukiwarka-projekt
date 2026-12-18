@@ -42,6 +42,8 @@ class SearchEngine:
             self._tfidf_matrix = None
             self._bm25 = None
 
+        self._cache: dict[tuple, list[dict[str, Any]]] = {}
+
     @classmethod
     def _zaladuj_slownik_lematow(cls, sciezka: Path | None = None) -> dict[str, str]:
         """Wczytuje słownik lematyzacji (forma -> baza) z pliku lokalnego lub z internetu."""
@@ -321,21 +323,33 @@ class SearchEngine:
         )
 
     def szukaj(
-        self,
-        zapytanie: str,
-        model: str = "bm25",
-        filtry: dict[str, Any] | None = None,
-        top_k: int = TOP_K,
+            self,
+            zapytanie: str,
+            model: str = "bm25",
+            filtry: dict[str, Any] | None = None,
+            top_k: int = TOP_K,
     ) -> list[dict[str, Any]]:
-        """Główna metoda wyszukiwania łącząca filtrowanie z wybranym modelem rankingowym."""
+        """Główna metoda wyszukiwania z prostym cache w pamięci."""
+        wybrany_model = (model or "bm25").strip().lower()
+        klucz_filtrow = tuple(sorted((k, str(v)) for k, v in (filtry or {}).items() if v is not None and v != ""))
+        klucz_cache = (zapytanie.strip().lower(), wybrany_model, klucz_filtrow, int(top_k))
+
+        if klucz_cache in self._cache:
+            return self._cache[klucz_cache]
+
         przefiltrowane = self.filtruj_dokumenty(self.dokumenty, filtry=filtry)
         if not przefiltrowane:
             return []
 
-        wybrany_model = (model or "bm25").strip().lower()
         if wybrany_model == "tfidf":
-            return self.rankuj_tfidf(zapytanie, przefiltrowane, top_k=top_k)
-        if wybrany_model == "bm25":
-            return self.rankuj_bm25(zapytanie, przefiltrowane, top_k=top_k)
+            wyniki = self.rankuj_tfidf(zapytanie, przefiltrowane, top_k=top_k)
+        elif wybrany_model == "bm25":
+            wyniki = self.rankuj_bm25(zapytanie, przefiltrowane, top_k=top_k)
+        else:
+            raise ValueError(f"Nieznany model rankingowy: '{model}'. Użyj 'tfidf' lub 'bm25'.")
 
-        raise ValueError(f"Nieznany model rankingowy: '{model}'. Użyj 'tfidf' lub 'bm25'.")
+        if len(self._cache) >= 128:
+            self._cache.pop(next(iter(self._cache)))
+        self._cache[klucz_cache] = wyniki
+        return wyniki
+
