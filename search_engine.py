@@ -2,7 +2,8 @@ import html
 import json
 import re
 import sqlite3
-from collections import Counter, defaultdict
+import time
+from collections import Counter, OrderedDict, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +65,7 @@ class SearchEngine:
 
     _TOKEN_RE = re.compile(r"[0-9a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+")
     _SLOWO_RE = re.compile(r"[0-9a-zA-ZÀ-ž]+")
+    _BOOL_OP_RE = re.compile(r"\s+(AND|OR|NOT)\s+")
     _DIFFS_URL = "https://lewoniewski.info/diffs.txt"
 
     def __init__(self, db_path: str = DB_PATH) -> None:
@@ -75,8 +77,9 @@ class SearchEngine:
             str(dok.get("id")): idx for idx, dok in enumerate(self.dokumenty)
         }
 
-        # Przetwarzamy korpus raz — wynik trafia jednocześnie do TF-IDF i BM25
+        # Przetwarzamy korpus raz — wynik trafia jednocześnie do TF-IDF, BM25 i filtrów boolowskich
         korpus_tokeny = [self._tokenizuj(dok.get("_tekst") or "") for dok in self.dokumenty]
+        self._korpus_token_sets: list[set[str]] = [set(t) for t in korpus_tokeny]
         korpus_teksty = [" ".join(tokeny) for tokeny in korpus_tokeny]
 
         if korpus_teksty:
@@ -88,7 +91,11 @@ class SearchEngine:
             self._tfidf_matrix = None
             self._bm25 = None
 
-        self._cache: dict[tuple, list[dict[str, Any]]] = {}
+        self._cache: OrderedDict[tuple, tuple[float, list[dict[str, Any]]]] = OrderedDict()
+        self._cache_max = 128
+        self._cache_ttl = 300.0
+        self._cache_hits = 0
+        self._cache_misses = 0
 
         # Słownik do korekty literówek z surowych, pełnych wyrazów (przed lematyzacją)
         surowe_slowa = [
@@ -171,7 +178,22 @@ class SearchEngine:
         if not tekst:
             return ""
         czysty = re.sub(r"\s+", " ", tekst).strip()
-        slowa = [s.lower() for s in re.findall(r"[0-9a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{3,}", zapytanie)]
+
+        # Wyciągamy słowa z zapytania, pomijając operatory AND/OR oraz termy po NOT
+        tokeny = re.findall(r"[0-9a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{3,}", zapytanie)
+        slowa: list[str] = []
+        pomin_nastepne = False
+        for tok in tokeny:
+            upper = tok.upper()
+            if upper == "NOT":
+                pomin_nastepne = True
+                continue
+            if upper in {"AND", "OR"}:
+                continue
+            if pomin_nastepne:
+                pomin_nastepne = False
+                continue
+            slowa.append(tok.lower())
 
         if len(czysty) <= dlugosc:
             return SearchEngine._podswietl_slowa(czysty, slowa)
@@ -445,6 +467,49 @@ class SearchEngine:
 
         return " ".join(poprawione) if zmieniono else None
 
+    def _parsuj_boolowskie(self, zapytanie: str) -> tuple[list[list[str]], list[str], bool]:
+        """Zwraca (klauzule_OR_z_AND, wykluczenia_NOT, czy_uzyto_operatora)."""
+        surowe = self._BOOL_OP_RE.split((zapytanie or "").strip())
+        if len(surowe) == 1:
+            toks = self._tokenizuj(zapytanie)
+            return ([toks] if toks else []), [], False
+
+        klauzule: list[list[str]] = [[]]
+        wykluczenia: list[str] = []
+        tryb = "AND"
+
+        for czesc in surowe:
+            if czesc in {"AND", "OR", "NOT"}:
+                tryb = czesc
+                continue
+            toks = self._tokenizuj(czesc)
+            if not toks:
+                continue
+            if tryb == "NOT":
+                wykluczenia.extend(toks)
+                tryb = "AND"
+            elif tryb == "OR":
+                klauzule.append(list(toks))
+                tryb = "AND"
+            else:
+                klauzule[-1].extend(toks)
+
+        klauzule = [k for k in klauzule if k]
+        return klauzule, wykluczenia, True
+
+    def _pasuje_boolowsko(
+        self,
+        dok_tokeny: set[str],
+        klauzule: list[list[str]],
+        wykluczenia: list[str],
+    ) -> bool:
+        """Sprawdza, czy dokument spełnia warunki AND/OR oraz NOT."""
+        if wykluczenia and any(w in dok_tokeny for w in wykluczenia):
+            return False
+        if not klauzule:
+            return True
+        return any(all(t in dok_tokeny for t in klauzula) for klauzula in klauzule)
+
     def szukaj(
         self,
         zapytanie: str,
@@ -453,29 +518,65 @@ class SearchEngine:
         top_k: int = TOP_K,
         uzyj_cache: bool = True,
     ) -> list[dict[str, Any]]:
-        """Główna metoda wyszukiwania z prostym cache w pamięci."""
+        """Główna metoda wyszukiwania z cache LRU + TTL w pamięci i operatorami boolowskimi."""
         wybrany_model = (model or "bm25").strip().lower()
         klucz_filtrow = tuple(
             sorted((k, str(v)) for k, v in (filtry or {}).items() if v is not None and v != "")
         )
         klucz_cache = (zapytanie.strip().lower(), wybrany_model, klucz_filtrow, int(top_k))
+        teraz = time.monotonic()
 
         if uzyj_cache and klucz_cache in self._cache:
-            return self._cache[klucz_cache]
+            ts, wyniki = self._cache[klucz_cache]
+            if teraz - ts <= self._cache_ttl:
+                self._cache.move_to_end(klucz_cache)
+                self._cache_hits += 1
+                return wyniki
+            del self._cache[klucz_cache]
 
+        self._cache_misses += 1
         przefiltrowane = self.filtruj_dokumenty(self.dokumenty, filtry=filtry)
         if not przefiltrowane:
             return []
 
+        klauzule, wykluczenia, czy_bool = self._parsuj_boolowskie(zapytanie)
+        if czy_bool:
+            przefiltrowane = [
+                dok
+                for dok in przefiltrowane
+                if (idx := self._id_to_idx.get(str(dok.get("id")))) is not None
+                and self._pasuje_boolowsko(
+                    self._korpus_token_sets[idx],
+                    klauzule,
+                    wykluczenia,
+                )
+            ]
+            if not przefiltrowane:
+                return []
+            zapytanie_do_rankingu = " ".join(t for k in klauzule for t in k) or zapytanie
+        else:
+            zapytanie_do_rankingu = zapytanie
+
         if wybrany_model == "tfidf":
-            wyniki = self.rankuj_tfidf(zapytanie, przefiltrowane, top_k=top_k)
+            wyniki = self.rankuj_tfidf(zapytanie_do_rankingu, przefiltrowane, top_k=top_k)
         elif wybrany_model == "bm25":
-            wyniki = self.rankuj_bm25(zapytanie, przefiltrowane, top_k=top_k)
+            wyniki = self.rankuj_bm25(zapytanie_do_rankingu, przefiltrowane, top_k=top_k)
         else:
             raise ValueError(f"Nieznany model rankingowy: '{model}'. Użyj 'tfidf' lub 'bm25'.")
 
         if uzyj_cache:
-            if len(self._cache) >= 128:
-                self._cache.pop(next(iter(self._cache)))
-            self._cache[klucz_cache] = wyniki
+            self._cache[klucz_cache] = (teraz, wyniki)
+            self._cache.move_to_end(klucz_cache)
+            while len(self._cache) > self._cache_max:
+                self._cache.popitem(last=False)
         return wyniki
+
+    def statystyki_cache(self) -> dict[str, Any]:
+        """Zwraca podstawowe statystyki trafień pamięci podręcznej."""
+        razem = self._cache_hits + self._cache_misses
+        return {
+            "rozmiar": len(self._cache),
+            "hits": self._cache_hits,
+            "misses": self._cache_misses,
+            "hit_ratio": round(self._cache_hits / razem, 4) if razem else 0.0,
+        }

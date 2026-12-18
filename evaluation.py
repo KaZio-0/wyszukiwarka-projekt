@@ -31,6 +31,7 @@ ZAPYTANIA_SZABLONY: list[dict[str, Any]] = [
     {"id": "q08", "zapytanie": "greek mythology gods heroes", "slowa_kluczowe": ["greek", "mythology", "myth", "gods", "hero"], "filtry": None},
 ]
 
+
 def _wyczysc_fragment(tekst: str) -> str:
     """Usuwa tagi HTML z fragmentu przed zapisem do pliku CSV."""
     bez_tagow = re.sub(r"<[^>]+>", "", tekst or "")
@@ -430,12 +431,19 @@ def generuj_wykresy(
         bars = ax.bar(x_s + przesuniecie, wartosci_s, width=szerokosc, label=model.upper())
         ax.bar_label(bars, fmt="%.1f", padding=3, fontsize=8)
 
+    max_sla = max(
+        float(wyniki_ewaluacji[m].get(k) or 0.0)
+        for m in modele
+        for k in sla_klucze
+    )
     ax.set_title("Opóźnienia odpowiedzi SLA bez cache (ms)")
     ax.set_ylabel("Czas [ms]")
     ax.set_xticks(x_s)
     ax.set_xticklabels(sla_etykiety)
+    if max_sla > 0:
+        ax.set_ylim(0.0, max_sla * 1.22)
     ax.grid(axis="y", linestyle="--", alpha=0.4)
-    ax.legend()
+    ax.legend(loc="upper center", ncol=len(modele), frameon=False)
     fig.tight_layout()
 
     sciezka_czas = wyjscie_dir / "czas_odpowiedzi_modeli.png"
@@ -460,7 +468,7 @@ def generuj_wykresy(
         plt.close(fig)
         zapisane.append(sciezka_sla)
 
-    # 4. Wykres rozkładu języków w korpusie
+    # 4. Wykres rozkładu języków w korpusie (skala logarytmiczna)
     if dokumenty:
         zliczanie: dict[str, int] = {}
         for dok in dokumenty:
@@ -473,9 +481,12 @@ def generuj_wykresy(
             liczebnosci_j = [v for _, v in top_jezyki]
 
             fig, ax = plt.subplots(figsize=(7.5, 4.2))
-            ax.barh(etykiety_j[::-1], liczebnosci_j[::-1])
-            ax.set_title("Najczęstsze języki dokumentów w korpusie")
-            ax.set_xlabel("Liczba rekordów")
+            bars = ax.barh(etykiety_j[::-1], liczebnosci_j[::-1])
+            ax.set_xscale("log")
+            ax.bar_label(bars, padding=4, fontsize=8)
+            ax.set_xlim(right=max(liczebnosci_j) * 2.5)
+            ax.set_title("Najczęstsze języki dokumentów w korpusie (skala log)")
+            ax.set_xlabel("Liczba rekordów [skala logarytmiczna]")
             ax.grid(axis="x", linestyle="--", alpha=0.4)
             fig.tight_layout()
 
