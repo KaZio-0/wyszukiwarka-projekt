@@ -1,5 +1,6 @@
 import html
 import json
+import pickle
 import re
 import sqlite3
 import time
@@ -8,12 +9,16 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import requests
 from rank_bm25 import BM25Okapi
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
-from config import DB_PATH, TOP_K
+from config import BASE_DIR, DB_PATH, TOP_K
+
+try:
+    import spacy
+except ImportError:  # pragma: no cover
+    spacy = None
 
 
 def _k_gramy(slowo: str, k: int = 2) -> set[str]:
@@ -66,19 +71,21 @@ class SearchEngine:
     _TOKEN_RE = re.compile(r"[0-9a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+")
     _SLOWO_RE = re.compile(r"[0-9a-zA-ZÀ-ž]+")
     _BOOL_OP_RE = re.compile(r"\s+(AND|OR|NOT)\s+")
-    _DIFFS_URL = "https://lewoniewski.info/diffs.txt"
+    _SPACY_MODEL = "en_core_web_sm"
+    _MAX_TEKST_DO_LEMATYZACJI = 2000
 
-    def __init__(self, db_path: str = DB_PATH) -> None:
-        """Inicjalizuje silnik wyszukiwania, lematyzację oraz indeksy raz przy starcie."""
+    def __init__(self, db_path: str = DB_PATH, token_cache_path: Path | None = None) -> None:
+        """Inicjalizuje silnik, przyrostowy cache tokenów na dysku oraz indeksy."""
         self.db_path = db_path
-        self._mapa_lematow: dict[str, str] = self._zaladuj_slownik_lematow()
+        self._token_cache_path = token_cache_path or (Path(BASE_DIR) / ".cache_tokeny_spacy.pkl")
+        self._nlp = self._zaladuj_spacy()
         self.dokumenty: list[dict[str, Any]] = self.wczytaj_dokumenty()
         self._id_to_idx: dict[str, int] = {
             str(dok.get("id")): idx for idx, dok in enumerate(self.dokumenty)
         }
 
-        # Przetwarzamy korpus raz — wynik trafia jednocześnie do TF-IDF, BM25 i filtrów boolowskich
-        korpus_tokeny = [self._tokenizuj(dok.get("_tekst") or "") for dok in self.dokumenty]
+        # Przyrostowy cache per dokument: tylko nowe/zmienione rekordy idą przez spaCy
+        korpus_tokeny = self._pobierz_tokeny_korpus_z_cache(self.dokumenty)
         self._korpus_token_sets: list[set[str]] = [set(t) for t in korpus_tokeny]
         korpus_teksty = [" ".join(tokeny) for tokeny in korpus_tokeny]
 
@@ -117,32 +124,116 @@ class SearchEngine:
                 self._indeks_2gramow[gram].add(slowo)
 
     @classmethod
-    def _zaladuj_slownik_lematow(cls, sciezka: Path | None = None) -> dict[str, str]:
-        """Wczytuje słownik lematyzacji (forma -> baza) z pliku lokalnego lub z internetu."""
-        plik = sciezka or Path(__file__).resolve().parent / "diffs.txt"
-        if not plik.exists():
-            try:
-                resp = requests.get(cls._DIFFS_URL, timeout=10)
-                resp.raise_for_status()
-                plik.write_text(resp.text, encoding="utf-8")
-            except requests.RequestException:
-                return {}
+    def _zaladuj_spacy(cls) -> Any | None:
+        """Ładuje lekki model spaCy bez parsera i NER; zwraca None przy braku modelu."""
+        if spacy is None:
+            return None
+        try:
+            return spacy.load(cls._SPACY_MODEL, disable=["parser", "ner"])
+        except OSError:
+            return None
 
-        mapa: dict[str, str] = {}
-        for linia in plik.read_text(encoding="utf-8").splitlines():
-            czesci = linia.strip().split()
-            if len(czesci) >= 2:
-                mapa[czesci[0].lower()] = czesci[1].lower()
-        return mapa
+    def _podpis_modelu(self) -> str:
+        """Zwraca identyfikator bieżącego trybu tokenizacji dla unieważniania cache'a."""
+        return f"spacy:{self._SPACY_MODEL}" if self._nlp is not None else "regex_fallback"
 
-    def _tokenizuj(self, tekst: str) -> list[str]:
-        """Dzieli tekst na małe tokeny i zamienia je na formy podstawowe ze słownika."""
+    def _wczytaj_cache_tokenow(self) -> dict[str, tuple[str, str, list[str]]]:
+        """Wczytuje cache {doc_id: (hash_tresci, podpis_modelu, tokeny)} z dysku."""
+        if not self._token_cache_path.exists():
+            return {}
+        try:
+            with open(self._token_cache_path, "rb") as f:
+                dane = pickle.load(f)
+            return dane if isinstance(dane, dict) else {}
+        except (OSError, pickle.PickleError, EOFError):
+            return {}
+
+    def _zapisz_cache_tokenow(self, cache: dict[str, tuple[str, str, list[str]]]) -> None:
+        """Zapisuje cache tokenów atomowo, aby uniknąć uszkodzenia przy przerwaniu."""
+        try:
+            self._token_cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self._token_cache_path.with_suffix(".tmp")
+            with open(tmp_path, "wb") as f:
+                pickle.dump(cache, f, protocol=pickle.HIGHEST_PROTOCOL)
+            tmp_path.replace(self._token_cache_path)
+        except OSError:
+            pass
+
+    def _pobierz_tokeny_korpus_z_cache(self, dokumenty: list[dict[str, Any]]) -> list[list[str]]:
+        """Zwraca tokeny dla całego korpusu, przeliczając tylko nowe lub zmienione rekordy."""
+        if not dokumenty:
+            return []
+
+        podpis = self._podpis_modelu()
+        cache_dysku = self._wczytaj_cache_tokenow()
+        nowy_cache: dict[str, tuple[str, str, list[str]]] = {}
+        wyniki: list[list[str] | None] = [None] * len(dokumenty)
+        do_przeliczenia: list[tuple[int, str, str, str]] = []
+
+        for idx, dok in enumerate(dokumenty):
+            doc_id = str(dok.get("id") or idx)
+            tekst = str(dok.get("_tekst") or "")[: self._MAX_TEKST_DO_LEMATYZACJI]
+            h = str(dok.get("hash_tresci") or "") or tekst
+
+            wpis = cache_dysku.get(doc_id)
+            if wpis is not None and wpis[0] == h and wpis[1] == podpis:
+                wyniki[idx] = wpis[2]
+                nowy_cache[doc_id] = wpis
+            else:
+                do_przeliczenia.append((idx, doc_id, h, tekst))
+
+        if do_przeliczenia:
+            teksty_do_nlp = [item[3] for item in do_przeliczenia]
+            przeliczone = self._tokenizuj_korpus(teksty_do_nlp)
+            for (idx, doc_id, h, _), tokeny in zip(do_przeliczenia, przeliczone):
+                wyniki[idx] = tokeny
+                nowy_cache[doc_id] = (h, podpis, tokeny)
+
+        # Zapisuj na dysk, gdy pojawiły się zmiany lub usunięto rekordy z bazy
+        if do_przeliczenia or len(nowy_cache) != len(cache_dysku):
+            self._zapisz_cache_tokenow(nowy_cache)
+
+        return [toks if toks is not None else [] for toks in wyniki]
+
+    def _doc_na_tokeny(self, doc: Any) -> list[str]:
+        """Zamienia przetworzony obiekt spaCy Doc na listę znormalizowanych lematów."""
+        tokeny: list[str] = []
+        for tok in doc:
+            if tok.is_space or tok.is_punct:
+                continue
+            lemma = (tok.lemma_ or tok.text).strip().lower()
+            if lemma == "-pron-":
+                lemma = tok.text.lower()
+            if self._TOKEN_RE.fullmatch(lemma):
+                tokeny.append(lemma)
+        return tokeny
+
+    def _tokenizuj_korpus(self, teksty: list[str]) -> list[list[str]]:
+        """Tokenizuje i lematyzuje listę tekstów wsadowo (lub awaryjnie regexem)."""
+        if not teksty:
+            return []
+        if self._nlp is None:
+            return [self._tokenizuj_regex(t) for t in teksty]
+        return [
+            self._doc_na_tokeny(doc)
+            for doc in self._nlp.pipe(teksty, batch_size=512)
+        ]
+
+    @classmethod
+    def _tokenizuj_regex(cls, tekst: str) -> list[str]:
+        """Awaryjna tokenizacja bez modelu językowego."""
         if not tekst:
             return []
-        tokeny = [t.lower() for t in self._TOKEN_RE.findall(tekst)]
-        if not self._mapa_lematow:
-            return tokeny
-        return [self._mapa_lematow.get(t, t) for t in tokeny]
+        return [t.lower() for t in cls._TOKEN_RE.findall(tekst)]
+
+    def _tokenizuj(self, tekst: str) -> list[str]:
+        """Dzieli tekst na tokeny i zwraca ich lematy (spaCy) lub tokeny małe (fallback)."""
+        if not tekst:
+            return []
+        przyciete = tekst[: self._MAX_TEKST_DO_LEMATYZACJI]
+        if self._nlp is None:
+            return self._tokenizuj_regex(przyciete)
+        return self._doc_na_tokeny(self._nlp(przyciete))
 
     @staticmethod
     def _parsuj_liste_json(wartosc: Any) -> list[str]:
@@ -179,7 +270,6 @@ class SearchEngine:
             return ""
         czysty = re.sub(r"\s+", " ", tekst).strip()
 
-        # Wyciągamy słowa z zapytania, pomijając operatory AND/OR oraz termy po NOT
         tokeny = re.findall(r"[0-9a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{3,}", zapytanie)
         slowa: list[str] = []
         pomin_nastepne = False
@@ -246,7 +336,7 @@ class SearchEngine:
             tematy_str = ", ".join(tematy_lista)
 
             tekst_indeksowany = " ".join(
-                part for part in (tytul, tytul, autorzy_str, tematy_str, opis) if part
+                part for part in (tytul, autorzy_str, tematy_str, opis) if part
             )
 
             dokumenty.append(
@@ -419,7 +509,6 @@ class SearchEngine:
         zmieniono = False
 
         for tok in tokeny:
-            # Zachowujemy cyfry, bardzo krótkie tokeny oraz znane słowa ze słownika
             if not tok.isalpha() or len(tok) < 3 or self._licznik_termow.get(tok, 0) >= 5:
                 poprawione.append(tok)
                 continue
@@ -427,7 +516,6 @@ class SearchEngine:
             max_dystans = 1 if len(tok) <= 4 else 2
             prog_jaccard = 0.1 if len(tok) <= 5 else 0.2
 
-            # 1. Kandydaci z indeksu 2-gramów + filtracja współczynnikiem Jaccarda
             kandydaci: set[str] = set()
             for gram in _k_gramy(tok, k=2):
                 kandydaci.update(self._indeks_2gramow.get(gram, ()))
@@ -441,13 +529,11 @@ class SearchEngine:
             ocenieni.sort(key=lambda item: (-item[0], -self._licznik_termow[item[1]]))
             top_kandydaci = [w for _, w in ocenieni[:500]]
 
-            # Awaryjnie dla krótkich słów (np. "fro" -> "for", gdy brak wspólnych 2-gramów)
             if not top_kandydaci and len(tok) <= 5:
                 top_kandydaci = [
                     w for w in self._slownik_termow if abs(len(w) - len(tok)) <= max_dystans
                 ]
 
-            # 2. Damerau-Levenshtein na wybranych kandydatach
             dopasowania = [
                 (dyst, w)
                 for w in top_kandydaci
@@ -455,7 +541,6 @@ class SearchEngine:
             ]
 
             if dopasowania:
-                # Najmniejsza odległość; przy remisie najczęstsze słowo w korpusie
                 _, najlepsze = min(
                     dopasowania,
                     key=lambda item: (item[0], -self._licznik_termow[item[1]]),

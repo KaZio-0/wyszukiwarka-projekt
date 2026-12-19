@@ -8,3 +8,5 @@ __pycache__/
 *.sqlite3
 wykresy/
 diffs.txt
+.cache_tokeny_spacy.pkl
+*.tmp
