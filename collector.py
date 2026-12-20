@@ -317,7 +317,7 @@ class BookFetcher:
         w_bazie_aktualnie = w_bazie_start
         max_surowych = max(limit, limit * self.MAX_SUROWYCH_MNOZNIK)
         strona = zapisana_strona
-        page_size = 5
+        page_size = 50
 
         if zapisana_strona > 1:
             print(f"[openlibrary] Wznawianie od strony {strona} (w bazie: {w_bazie_aktualnie})")

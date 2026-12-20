@@ -5,6 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Wyszukiwarka książek</title>
     <style>
+        mark {
+            background: #fef08a;
+            padding: 0 2px;
+            border-radius: 2px;
+        }
         body {
             font-family: system-ui, -apple-system, sans-serif;
             max-width: 960px;
@@ -167,6 +172,11 @@
     {% endif %}
 
     {% if zapytanie and not blad %}
+        {% if sugestia %}
+            <p style="margin: 12px 0; color: #374151;">
+                Czy chodziło Ci o: <a href="/?q={{ sugestia }}&model={{ model }}">{{ sugestia }}</a>?
+            </p>
+        {% endif %}
         {% if wyniki %}
             {% for dok in wyniki %}
                 <article class="result-card">
@@ -182,7 +192,7 @@
                         <strong>Score ({{ dok.model }}):</strong> {{ dok.score }}
                     </div>
                     {% if dok.fragment %}
-                        <p class="result-snippet">{{ dok.fragment }}</p>
+                        <p class="result-snippet">{{ dok.fragment | safe }}</p>
                     {% endif %}
                 </article>
             {% endfor %}
