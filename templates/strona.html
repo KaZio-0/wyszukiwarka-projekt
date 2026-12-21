@@ -79,6 +79,25 @@
         .result-title { margin: 0 0 0.35rem 0; font-size: 1.1rem; }
         .result-meta { font-size: 0.85rem; color: #4b5563; margin-bottom: 0.5rem; }
         .result-snippet { margin: 0; color: #374151; }
+        footer.sla-footer {
+            margin-top: 2.5rem;
+            padding-top: 1rem;
+            border-top: 1px solid #e5e7eb;
+            font-size: 0.85rem;
+            color: #4b5563;
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            gap: 0.75rem;
+        }
+        footer.sla-footer a {
+            color: #2563eb;
+            text-decoration: none;
+            font-weight: 500;
+        }
+        footer.sla-footer a:hover {
+            text-decoration: underline;
+        }
     </style>
 </head>
 <body>
@@ -88,6 +107,11 @@
         {% if zapytanie %}
             | Wyników dla „<strong>{{ zapytanie }}</strong>” ({{ model|upper }}): <strong>{{ liczba_wynikow }}</strong>
         {% endif %}
+        <div style="margin-top: 0.25rem;">
+            <a href="/wykresy" style="color: #2563eb; text-decoration: none; font-weight: 500;">
+                Wykresy z ewaluacji →
+            </a>
+        </div>
     </div>
 
     <form class="search-box" method="get" action="/">
@@ -177,6 +201,7 @@
                 Czy chodziło Ci o: <a href="/?q={{ sugestia }}&model={{ model }}">{{ sugestia }}</a>?
             </p>
         {% endif %}
+
         {% if wyniki %}
             {% for dok in wyniki %}
                 <article class="result-card">
@@ -198,9 +223,82 @@
             {% endfor %}
         {% else %}
             <p>Brak wyników spełniających podane kryteria.</p>
+            {% if sugestia and wyjasnienie_korekty %}
+                <details style="margin-top: 0.5rem; background: #fff; border: 1px solid #e5e7eb; border-radius: 6px; padding: 0.6rem 0.9rem; font-size: 0.86rem;">
+                    <summary style="cursor: pointer; color: #2563eb; font-weight: 500;">
+                        Jak algorytm wybrał poprawkę dla „{{ wyjasnienie_korekty.wejscie }}”?
+                    </summary>
+                    <div style="margin-top: 0.6rem; overflow-x: auto;">
+                        <p style="margin: 0 0 0.5rem 0; color: #4b5563;">
+                            2-gramy wejścia: <code>{{ wyjasnienie_korekty.bigramy_wejscia | join(', ') }}</code>
+                        </p>
+                        <table style="width: 100%; border-collapse: collapse; font-size: 0.84rem;">
+                            <thead>
+                                <tr style="border-bottom: 1px solid #e5e7eb; text-align: left; background: #f9fafb;">
+                                    <th style="padding: 0.35rem 0.5rem;">Kandydat</th>
+                                    <th style="padding: 0.35rem 0.5rem;">Wspólne 2-gramy</th>
+                                    <th style="padding: 0.35rem 0.5rem;">Jaccard</th>
+                                    <th style="padding: 0.35rem 0.5rem;">Dystans</th>
+                                    <th style="padding: 0.35rem 0.5rem;">Częstość w bazie</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% set wybrane_slowa = sugestia.lower().split() %}
+                                {% for k in wyjasnienie_korekty.kandydaci %}
+                                    {% set jest_wybrane = k.slowo|lower in wybrane_slowa %}
+                                    <tr style="border-bottom: 1px solid #e5e7eb; {% if jest_wybrane %}background: #f0fdf4; font-weight: 600;{% endif %}">
+                                        <td style="padding: 0.35rem 0.5rem;"><code>{{ k.slowo }}</code></td>
+                                        <td style="padding: 0.35rem 0.5rem;"><code>{{ k.wspolne | join(', ') }}</code> ({{ k.wspolne | length }})</td>
+                                        <td style="padding: 0.35rem 0.5rem;">{{ "%.2f"|format(k.jaccard) }}</td>
+                                        <td style="padding: 0.35rem 0.5rem;">{{ k.dystans }}</td>
+                                        <td style="padding: 0.35rem 0.5rem;">{{ k.czestosc }}</td>
+                                    </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                        <p style="margin: 0.5rem 0 0 0; color: #6b7280; font-size: 0.8rem;">
+                            Sortowanie: najmniejszy dystans Damerau-Levenshteina → wyższa częstość w korpusie → wyższy Jaccard na 2-gramach.
+                        </p>
+                    </div>
+                </details>
+            {% endif %}
         {% endif %}
     {% elif not zapytanie %}
         <p>Wpisz zapytanie powyżej, aby przeszukać bazę książek.</p>
     {% endif %}
+
+    <footer class="sla-footer">
+        <div id="sla-stats">
+            <strong>Opóźnienia SLA:</strong> ładowanie...
+        </div>
+        <div>
+            <a href="/api/sla" target="_blank">JSON SLA</a>
+        </div>
+    </footer>
+
+    <script>
+        async function odswiezSLA() {
+            const kontener = document.getElementById("sla-stats");
+            try {
+                const resp = await fetch("/api/sla");
+                if (!resp.ok) throw new Error("Błąd HTTP");
+                const dane = await resp.json();
+
+                const formatuj = (nazwa, s) => {
+                    if (!s || s.liczba_pomiarow === 0) {
+                        return `${nazwa.toUpperCase()}: brak pomiarów`;
+                    }
+                    return `${nazwa.toUpperCase()} (n=${s.liczba_pomiarow}): P50=${s.p50_ms} ms, P95=${s.p95_ms} ms, P99=${s.p99_ms} ms`;
+                };
+
+                kontener.innerHTML =
+                    `<strong>Opóźnienia SLA:</strong> ` +
+                    `${formatuj("bm25", dane.bm25)} | ${formatuj("tfidf", dane.tfidf)}`;
+            } catch (e) {
+                kontener.innerHTML = `<strong>Opóźnienia SLA:</strong> nie udało się pobrać danych`;
+            }
+        }
+        odswiezSLA();
+    </script>
 </body>
 </html>

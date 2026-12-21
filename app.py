@@ -1,11 +1,13 @@
 from collections import deque
 import time
 from typing import Any
+import json
+from pathlib import Path
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, request, send_from_directory
 import numpy as np
 
-from config import TOP_K
+from config import TOP_K, BASE_DIR
 from search_engine import SearchEngine
 
 app = Flask(__name__)
@@ -103,6 +105,7 @@ def index():
     wyniki: list[dict[str, Any]] = []
     blad: str | None = None
     sugestia: str | None = None
+    wyjasnienie_korekty: dict[str, Any] | None = None
 
     if zapytanie:
         try:
@@ -117,6 +120,11 @@ def index():
             _CZASY_SLA_MS[model].append(czas_ms)
 
             sugestia = engine.popraw_zapytanie(zapytanie)
+            if sugestia and hasattr(engine, "wyjasnij_korekte"):
+                for s_in, s_out in zip(zapytanie.split(), sugestia.split()):
+                    if s_in.lower() != s_out.lower():
+                        wyjasnienie_korekty = engine.wyjasnij_korekte(s_in)
+                        break
         except ValueError as exc:
             blad = str(exc)
 
@@ -133,6 +141,49 @@ def index():
         dostepne_zrodla=DOSTEPNE_ZRODLA,
         blad=blad,
         sugestia=sugestia,
+        wyjasnienie_korekty=wyjasnienie_korekty,
+    )
+
+
+CHARTS_DIR = Path(BASE_DIR) / "wykresy"
+
+
+@app.route("/wykresy/<path:filename>", methods=["GET"])
+def pobierz_wykres(filename: str):
+    """Serwuje wygenerowane pliki PNG z katalogu wykresy/."""
+    return send_from_directory(CHARTS_DIR, filename)
+
+
+KOLEJNOSC_WYKRESOW = [
+    "czas_odpowiedzi_modeli.png",
+    "porownanie_jakosci_modeli.png",
+    "histogram_dlugosci_tekstow.png",
+    "rozklad_jezykow_korpusu.png",
+    "heatmapa_korelacji_cech.png",
+    "rozklad_opoznien_sla.png",
+]
+@app.route("/wykresy", methods=["GET"])
+def strona_wykresy():
+    """Wyświetla stronę z wykresami z ewaluacji oraz podstawowymi metrykami."""
+    if CHARTS_DIR.exists():
+        pozycje = {nazwa: idx for idx, nazwa in enumerate(KOLEJNOSC_WYKRESOW)}
+        pliki_wykresow = sorted(
+            (p.name for p in CHARTS_DIR.glob("*.png")),
+            key=lambda nazwa: (pozycje.get(nazwa, len(KOLEJNOSC_WYKRESOW)), nazwa),
+        )
+    else:
+        pliki_wykresow = []
+
+    raport: dict[str, Any] | None = None
+    sciezka_raport = CHARTS_DIR / "raport_ewaluacji.json"
+    if sciezka_raport.exists():
+        with open(sciezka_raport, "r", encoding="utf-8") as f:
+            raport = json.load(f)
+
+    return render_template(
+        "wykresy.html",
+        wykresy=pliki_wykresow,
+        raport=raport,
     )
 
 

@@ -665,3 +665,59 @@ class SearchEngine:
             "misses": self._cache_misses,
             "hit_ratio": round(self._cache_hits / razem, 4) if razem else 0.0,
         }
+
+    def wyjasnij_korekte(self, slowo: str, limit_kandydatow: int = 5) -> dict[str, Any] | None:
+        """Zwraca szczegóły doboru sugestii (2-gramy, Jaccard, Damerau-Levenshtein, częstość)."""
+        slowo_norm = slowo.lower().strip()
+        if not slowo_norm.isalpha() or len(slowo_norm) < 3 or self._licznik_termow.get(slowo_norm, 0) >= 5:
+            return None
+
+        max_dystans = 1 if len(slowo_norm) <= 4 else 2
+        prog_jaccard = 0.1 if len(slowo_norm) <= 5 else 0.2
+        szukane_bg = set(_k_gramy(slowo_norm, k=2))
+
+        kandydaci_zbior: set[str] = set()
+        for gram in szukane_bg:
+            kandydaci_zbior.update(self._indeks_2gramow.get(gram, ()))
+
+        ocenieni = [
+            (j, w)
+            for w in kandydaci_zbior
+            if abs(len(w) - len(slowo_norm)) <= max_dystans
+            and (j := _podobienstwo_jaccarda(slowo_norm, w, k=2)) >= prog_jaccard
+        ]
+        ocenieni.sort(key=lambda item: (-item[0], -self._licznik_termow[item[1]]))
+        top_kandydaci = [w for _, w in ocenieni[:500]]
+
+        if not top_kandydaci and len(slowo_norm) <= 5:
+            top_kandydaci = [
+                w for w in self._slownik_termow if abs(len(w) - len(slowo_norm)) <= max_dystans
+            ]
+
+        wyniki = []
+        for kandydat in top_kandydaci:
+            dystans = _odleglosc_damerau_levenshteina(slowo_norm, kandydat)
+            if dystans > max_dystans:
+                continue
+            kand_bg = set(_k_gramy(kandydat, k=2))
+            wspolne = szukane_bg & kand_bg
+            jaccard = _podobienstwo_jaccarda(slowo_norm, kandydat, k=2)
+            czestosc = self._licznik_termow.get(kandydat, 0)
+            wyniki.append({
+                "slowo": kandydat,
+                "bigramy": sorted(kand_bg),
+                "wspolne": sorted(wspolne),
+                "jaccard": round(jaccard, 2),
+                "dystans": dystans,
+                "czestosc": czestosc,
+            })
+
+        if not wyniki:
+            return None
+
+        wyniki.sort(key=lambda x: (x["dystans"], -x["czestosc"], -x["jaccard"]))
+        return {
+            "wejscie": slowo_norm,
+            "bigramy_wejscia": sorted(szukane_bg),
+            "kandydaci": wyniki[:limit_kandydatow],
+        }
