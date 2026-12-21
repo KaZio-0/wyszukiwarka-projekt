@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Raport ewaluacji</title>
+    <style>
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            max-width: 1040px;
+            margin: 2rem auto;
+            padding: 0 1rem;
+            line-height: 1.55;
+            color: #1f2937;
+            background: #f9fafb;
+        }
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            flex-wrap: wrap;
+            gap: 1rem;
+            margin-bottom: 1.25rem;
+        }
+        h1 { margin: 0; }
+        .subtitle {
+            margin: 0.25rem 0 0 0;
+            color: #6b7280;
+            font-size: 0.98rem;
+        }
+        .back-link {
+            color: #2563eb;
+            text-decoration: none;
+            font-weight: 500;
+            padding-top: 0.35rem;
+        }
+        .back-link:hover { text-decoration: underline; }
+        .intro-box {
+            background: #ffffff;
+            border: 1px solid #e5e7eb;
+            border-radius: 8px;
+            padding: 1.1rem 1.35rem;
+            margin-bottom: 1.25rem;
+            color: #374151;
+            font-size: 0.94rem;
+        }
+        .intro-box p { margin: 0 0 0.65rem 0; }
+        .intro-box p:last-child { margin-bottom: 0; }
+        .intro-list {
+            margin: 0.35rem 0 0.65rem 1.25rem;
+            padding: 0;
+        }
+        .intro-list li { margin-bottom: 0.3rem; }
+        .notice {
+            background: #fffbeb;
+            border: 1px solid #fde68a;
+            color: #78350f;
+            border-radius: 6px;
+            padding: 0.7rem 0.95rem;
+            font-size: 0.9rem;
+            margin-top: 0.75rem;
+        }
+        .meta-box {
+            background: #ffffff;
+            border: 1px solid #e5e7eb;
+            border-radius: 8px;
+            padding: 1rem 1.25rem;
+            margin-bottom: 1.5rem;
+            font-size: 0.92rem;
+            color: #374151;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 0.6rem;
+        }
+        .badge {
+            display: inline-block;
+            padding: 0.15rem 0.55rem;
+            border-radius: 999px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            background: #eff6ff;
+            color: #1d4ed8;
+            border: 1px solid #bfdbfe;
+        }
+        .badge.warn {
+            background: #fffbeb;
+            color: #92400e;
+            border-color: #fde68a;
+        }
+        .panel {
+            background: #ffffff;
+            border: 1px solid #e5e7eb;
+            border-radius: 8px;
+            padding: 1rem 1.25rem;
+            margin-bottom: 1.5rem;
+            overflow-x: auto;
+        }
+        .panel h2 {
+            font-size: 1.05rem;
+            margin: 0 0 0.5rem 0;
+            color: #111827;
+        }
+        .panel-note {
+            margin: 0 0 0.85rem 0;
+            font-size: 0.88rem;
+            color: #6b7280;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.9rem;
+        }
+        th, td {
+            padding: 0.5rem 0.65rem;
+            border-bottom: 1px solid #e5e7eb;
+            text-align: left;
+        }
+        th {
+            background: #f9fafb;
+            font-weight: 600;
+            color: #374151;
+        }
+        .pos { color: #15803d; font-weight: 600; }
+        .neg { color: #b91c1c; font-weight: 600; }
+        .charts-heading {
+            font-size: 1.35rem;
+            margin: 1.75rem 0 0.35rem 0;
+            color: #111827;
+        }
+        .charts-subtitle {
+            margin: 0 0 1rem 0;
+            color: #6b7280;
+            font-size: 0.92rem;
+        }
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(440px, 1fr));
+            gap: 1.25rem;
+        }
+        .chart-card {
+            background: #ffffff;
+            border: 1px solid #e5e7eb;
+            border-radius: 8px;
+            padding: 1rem;
+        }
+        .chart-card h2 {
+            font-size: 1rem;
+            margin: 0 0 0.75rem 0;
+            color: #111827;
+        }
+        .chart-card img {
+            width: 100%;
+            height: auto;
+            border-radius: 4px;
+            display: block;
+        }
+        .empty {
+            background: #ffffff;
+            border: 1px dashed #d1d5db;
+            border-radius: 8px;
+            padding: 2rem;
+            text-align: center;
+            color: #6b7280;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <h1>Raport ewaluacji</h1>
+            <p class="subtitle">na podstawie stałych zapytań</p>
+        </div>
+        <a class="back-link" href="/">← Wróć do wyszukiwarki</a>
+    </div>
+
+    <section class="intro-box">
+        <p>
+            Ten raport podsumowuje automatyczny test porównawczy dwóch modeli rankingowych —
+            <strong>BM25</strong> oraz <strong>TF-IDF</strong> — uruchomiony na stałym zestawie zapytań
+            testowych (<code>q01–q08</code>, m.in. historia, nauka, filozofia, poezja, przygoda, muzyka
+            i mitologia) względem zaindeksowanego korpusu książek.
+        </p>
+    </section>
+
+    {% if raport and raport.meta %}
+        {% set tryb = raport.meta.tryb_ewaluacji %}
+        <div class="meta-box">
+            <span class="badge {% if tryb != 'qrels_reczne' %}warn{% endif %}">
+                {% if tryb == 'qrels_reczne' %}
+                    Tryb: ręczne qrels.csv
+                {% else %}
+                    Tryb: heurystyczny (brak qrels.csv)
+                {% endif %}
+            </span>
+            <span><strong>Kod trybu:</strong> <code>{{ tryb }}</code></span>
+            <span>|</span>
+            <span><strong>Top-K:</strong> {{ raport.meta.top_k }}</span>
+            <span>|</span>
+            <span><strong>Próg relewancji:</strong> {{ raport.meta.prog_relewancji }}</span>
+            <span>|</span>
+            <span><strong>Powtórzenia SLA:</strong> {{ raport.meta.powtorzenia_czasu }}</span>
+            <span>|</span>
+            <span>
+                <strong>Kappa Cohena:</strong>
+                {{ raport.meta.kappa_cohena if raport.meta.kappa_cohena is not none else "brak (null)" }}
+            </span>
+        </div>
+    {% endif %}
+
+    {% if raport and raport.bm25 and raport.tfidf %}
+        {% set rows = [
+            ("Precision@K", "precision_at_k", 4),
+            ("Recall@K", "recall_at_k", 4),
+            ("F1@K", "f1_at_k", 4),
+            ("F2@K", "f2_at_k", 4),
+            ("MAP", "map", 4),
+            ("MRR", "mrr", 4),
+            ("DCG@K", "dcg_at_k", 4),
+            ("NDCG@10", "ndcg_at_10", 4),
+            ("P50 SLA (ms)", "p50_czasu_ms", 2),
+            ("P95 SLA (ms)", "p95_czasu_ms", 2),
+            ("P99 SLA (ms)", "p99_czasu_ms", 2),
+        ] %}
+        <section class="panel">
+            <h2>Podsumowanie z raport_ewaluacji.json (BM25 vs TF-IDF)</h2>
+            <p class="panel-note">
+                Kolumna <code>Δ (BM25 − TF-IDF)</code> pokazuje różnicę między modelami: dla miar jakości
+                wartość dodatnia oznacza przewagę BM25, a dla czasów SLA — wyższe opóźnienie BM25.
+            </p>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Metryka</th>
+                        <th>BM25</th>
+                        <th>TF-IDF</th>
+                        <th>Δ (BM25 − TF-IDF)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for etykieta, klucz, prec in rows %}
+                        {% set b = raport.bm25.get(klucz) %}
+                        {% set t = raport.tfidf.get(klucz) %}
+                        <tr>
+                            <td>{{ etykieta }}</td>
+                            <td>{{ "%.4f"|format(b) if b is not none and prec == 4 else ("%.2f"|format(b) if b is not none else "null") }}</td>
+                            <td>{{ "%.4f"|format(t) if t is not none and prec == 4 else ("%.2f"|format(t) if t is not none else "null") }}</td>
+                            <td>
+                                {% if b is not none and t is not none %}
+                                    {% set diff = b - t %}
+                                    {% set fmt = "%+.4f" if prec == 4 else "%+.2f" %}
+                                    <span class="{% if diff > 0 %}pos{% elif diff < 0 %}neg{% endif %}">
+                                        {{ fmt|format(diff) }}
+                                    </span>
+                                {% else %}
+                                    —
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </section>
+    {% endif %}
+
+    <h2 class="charts-heading">Wykresy z ewaluacji</h2>
+    <p class="charts-subtitle">
+        Wizualizacje wygenerowane do katalogu <code>wykresy/</code> podczas ostatniego przebiegu ewaluacji:
+        najpierw porównanie opóźnień i jakości modeli, a następnie charakterystyka korpusu oraz rozkład czasów SLA.
+    </p>
+
+    {% set tytuly = {
+        "czas_odpowiedzi_modeli.png": "1. Czas odpowiedzi modeli (SLA)",
+        "porownanie_jakosci_modeli.png": "2. Porównanie jakości modeli",
+        "histogram_dlugosci_tekstow.png": "3. Histogram długości tekstów",
+        "rozklad_jezykow_korpusu.png": "4. Rozkład języków korpusu",
+        "heatmapa_korelacji_cech.png": "5. Heatmapa korelacji cech",
+        "rozklad_opoznien_sla.png": "6. Rozkład opóźnień SLA"
+    } %}
+
+    {% if wykresy %}
+        <div class="grid">
+            {% for plik in wykresy %}
+                <article class="chart-card">
+                    <h2>{{ tytuly.get(plik, plik.replace('.png', '').replace('_', ' ') | capitalize) }}</h2>
+                    <img src="/wykresy/{{ plik }}" alt="{{ plik }}">
+                </article>
+            {% endfor %}
+        </div>
+    {% else %}
+        <div class="empty">
+            Brak wygenerowanych wykresów w katalogu <code>wykresy/</code>.
+            Uruchom <code>python evaluation.py</code>, aby je utworzyć.
+        </div>
+    {% endif %}
+</body>
+</html>
